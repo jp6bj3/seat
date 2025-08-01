@@ -1,0 +1,2328 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>餐廳位置抽獎系統</title>
+
+  <!-- Firebase SDK v9+ 模組化載入 -->
+  <script type="module">
+    // Firebase 配置 - 請填入您的實際 API Key
+    const firebaseConfig = {
+      apiKey: "AIzaSyAK_oBCGXjeYz75PPs5tD2XPx7jZ_x0v4o",
+      authDomain: "seat-4c306.firebaseapp.com",
+      projectId: "seat-4c306",
+      storageBucket: "seat-4c306.firebasestorage.app",
+      messagingSenderId: "669526910945",
+      appId: "1:669526910945:web:213e9bb1b526bc9eee94a0",
+      databaseURL: "https://seat-4c306-default-rtdb.asia-southeast1.firebasedatabase.app/"
+    };
+
+    // 如果 Firebase 不可用，使用本地儲存作為備用方案
+    let useFirebase = false;
+    let db = null;
+
+    try {
+      // 嘗試使用 Firebase
+      if (firebaseConfig.apiKey !== "your-api-key-here") {
+        const {initializeApp} = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
+        const {getDatabase, ref, set, get, remove} = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js');
+
+        const app = initializeApp(firebaseConfig);
+        db = getDatabase(app);
+        useFirebase = true;
+        console.log('Firebase 初始化成功');
+      } else {
+        throw new Error('Firebase API Key 未設置');
+      }
+    } catch (error) {
+      console.warn('Firebase 不可用，使用本地儲存:', error.message);
+      useFirebase = false;
+    }
+
+    // 將 Firebase 函數或本地替代方案掛載到 window
+    if (useFirebase) {
+      const {ref, set, get, remove} = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js');
+      window.firebaseAPI = {db, ref, set, get, remove};
+    }
+    window.useFirebase = useFirebase;
+  </script>
+
+  <script>
+    // 白名單
+    const whitelist = [
+      '董事長', '藍小姐', 'Shirley', 'Lin', 'Gina', 'Lily',
+      'Dolly', 'Yoyo', 'Eileen Chung', 'Sammi', 'Leon',
+      'Nelly', 'Vic', 'Holly', 'Kate', 'Sandy',
+      'Maggie', 'Doris', 'Pastor', 'Una', 'Aaron',
+      'Ken', 'Willy', 'Kevin', 'Kurt', 'Joanne',
+      'Catherine', 'Angel Hsieh', 'Eileen Lu', 'Jenny', 'Summer',
+      'Iris Wang', 'James', 'Yvonne', 'Vina', 'Chieko',
+      'Carrie', 'Angel Lai', 'Perkins', 'Nina', 'Judy',
+      'Abby', 'Darling', 'Ilona', 'Jerry', 'Lea',
+      'Jessie', 'Fengyu', 'Iris Hsieh', 'Vincent', 'Pei-Chi',
+      'Shantel'
+    ];
+
+    // 座位編號
+    const seats = [
+      // 第3區 - 圓桌區域 (30個座位)
+      '3-1A', '3-1B', '3-1C', '3-1D',
+      '3-3A', '3-3B', '3-3C', '3-3D',
+      '3-5A', '3-5B', '3-5C', '3-5D',
+      '3-7A', '3-7B', '3-7C', '3-7D',
+      '3-8A', '3-8B', '3-8C', '3-8D',
+      '3-9A', '3-9B', '3-9C', '3-9D',
+      '3-10A', '3-10B', '3-10C', '3-10D', '3-10E', '3-10F',
+
+      // 第2區 - 長桌區域 (16個座位)
+      '2-2A', '2-2B', '2-2C', '2-2D',
+      '2-4A', '2-4B', '2-4C', '2-4D',
+      '2-6A', '2-6B', '2-6C', '2-6D',
+      '2-8A', '2-8B', '2-8C', '2-8D'
+    ];
+
+    // 管理密碼
+    const ADMIN_PASSWORD = 'admin123';
+
+    // 資料儲存
+    let lotteryRecords = [];
+    let usedSeats = [
+      '2-1A', '2-1B', // 2-1桌只有2個座位
+      '1-3A', '1-3B', '1-3C', '1-3D',
+      '1-4A', '1-4B', '1-4C', '1-4D'
+    ];
+    let selectedName = '';
+    let isLoggedIn = false;
+
+    // 等待 Firebase 初始化完成
+    async function waitForFirebase() {
+      let attempts = 0;
+      while (typeof window.useFirebase === 'undefined' && attempts < 50) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        attempts++;
+      }
+    }
+
+    // 初始化頁面
+    async function init() {
+      await waitForFirebase();
+      await loadData();
+      createNameButtons();
+      setupEventListeners();
+      updateStats();
+      updateSeatCharts();
+      updatePendingUsers();
+      console.log('系統初始化完成');
+    }
+
+    // 載入資料
+    async function loadData() {
+      try {
+        if (window.useFirebase && window.firebaseAPI) {
+          const {db, ref, get} = window.firebaseAPI;
+          const snapshot = await get(ref(db, "records"));
+          const data = snapshot.val();
+          lotteryRecords = data ? Object.values(data) : [];
+          console.log('從 Firebase 載入資料:', lotteryRecords.length, '筆記錄');
+        } else {
+          // 使用本地儲存
+          const stored = localStorage.getItem('lotteryRecords');
+          lotteryRecords = stored ? JSON.parse(stored) : [];
+          console.log('從本地儲存載入資料:', lotteryRecords.length, '筆記錄');
+        }
+
+        usedSeats = [
+          '2-1A', '2-1B',
+          '1-3A', '1-3B', '1-3C', '1-3D',
+          '1-4A', '1-4B', '1-4C', '1-4D',
+          ...lotteryRecords.map(r => r.seat)
+        ];
+      } catch (error) {
+        console.error('載入資料時發生錯誤:', error);
+        lotteryRecords = [];
+      }
+    }
+
+    // 儲存資料
+    async function saveData() {
+      try {
+        if (window.useFirebase && window.firebaseAPI) {
+          const {db, ref, set} = window.firebaseAPI;
+          const recordsObj = {};
+          lotteryRecords.forEach(record => {
+            recordsObj[record.id] = record;
+          });
+          await set(ref(db, "records"), recordsObj);
+          console.log('資料已儲存到 Firebase');
+        } else {
+          // 使用本地儲存
+          localStorage.setItem('lotteryRecords', JSON.stringify(lotteryRecords));
+          console.log('資料已儲存到本地儲存');
+        }
+      } catch (error) {
+        console.error('儲存資料時發生錯誤:', error);
+        // 備用：總是嘗試本地儲存
+        localStorage.setItem('lotteryRecords', JSON.stringify(lotteryRecords));
+      }
+    }
+
+    // 頁面切換
+    function showPage(pageId) {
+      if (pageId === 'admin' && !isLoggedIn) {
+        pageId = 'login';
+      }
+
+      document.querySelectorAll('.page').forEach(page => {
+        page.classList.remove('active');
+      });
+
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        btn.classList.remove('active');
+      });
+
+      document.getElementById(pageId + '-page').classList.add('active');
+
+      if (pageId === 'lottery') {
+        document.querySelector('[onclick="showPage(\'lottery\')"]').classList.add('active');
+      } else if (pageId === 'admin') {
+        document.querySelector('[onclick="showPage(\'login\')"]').classList.add('active');
+        updateAdminPage();
+        updateAdminSeatChart();
+        updatePendingUsers();
+      } else if (pageId === 'login') {
+        document.querySelector('[onclick="showPage(\'login\')"]').classList.add('active');
+      }
+    }
+
+    // 檢查密碼
+    function checkPassword() {
+      const passwordInput = document.getElementById('passwordInput');
+      const loginMessage = document.getElementById('loginMessage');
+      const password = passwordInput.value.trim();
+
+      if (password === ADMIN_PASSWORD) {
+        isLoggedIn = true;
+        showPage('admin');
+        loginMessage.innerHTML = '<div class="success-message">登入成功！</div>';
+        passwordInput.value = '';
+        document.querySelector('[onclick="showPage(\'login\')"]').textContent = '後台管理';
+      } else {
+        loginMessage.innerHTML = '<div class="error-message">密碼錯誤，請重新輸入</div>';
+        passwordInput.value = '';
+      }
+    }
+
+    // 登出
+    function logout() {
+      isLoggedIn = false;
+      showPage('lottery');
+      document.querySelector('[onclick="showPage(\'login\')"]').textContent = '後台管理';
+    }
+
+    // 後台標籤頁切換
+    function showAdminTab(tabId) {
+      document.querySelectorAll('.admin-tab-content').forEach(content => {
+        content.classList.remove('active');
+      });
+
+      document.querySelectorAll('.admin-tab').forEach(tab => {
+        tab.classList.remove('active');
+      });
+
+      document.getElementById('admin-' + tabId).classList.add('active');
+      event.target.classList.add('active');
+
+      if (tabId === 'seats') {
+        updateAdminSeatChart();
+      } else if (tabId === 'pending') {
+        updatePendingUsers();
+      } else if (tabId === 'records') {
+        updateAdminPage();
+      }
+    }
+
+    // 更新未抽獎人員列表
+    function updatePendingUsers() {
+      const usedNames = lotteryRecords.map(record => record.name);
+      const pendingUsers = whitelist.filter(name => !usedNames.includes(name));
+
+      const pendingCount = document.getElementById('pendingCount');
+      const pendingGrid = document.getElementById('pendingGrid');
+
+      pendingCount.textContent = `剩餘 ${pendingUsers.length} 人未抽獎`;
+      pendingGrid.innerHTML = '';
+
+      if (pendingUsers.length === 0) {
+        pendingGrid.innerHTML = '<div style="grid-column: 1 / -1; text-align: center; color: #999; font-size: 1.2rem; padding: 20px;">🎉 所有人員都已完成抽獎！</div>';
+      } else {
+        pendingUsers.forEach(name => {
+          const userDiv = document.createElement('div');
+          userDiv.className = 'pending-user';
+          userDiv.textContent = name;
+          pendingGrid.appendChild(userDiv);
+        });
+      }
+    }
+
+    // 創建名字按鈕
+    function createNameButtons() {
+      const nameButtons = document.getElementById('nameButtons');
+      nameButtons.innerHTML = '';
+
+      const usedNames = lotteryRecords.map(record => record.name);
+      const availableNames = whitelist.filter(name => !usedNames.includes(name));
+
+      if (availableNames.length === 0) {
+        nameButtons.innerHTML = '<div class="error-message">所有人員都已完成抽獎！</div>';
+        return;
+      }
+
+      availableNames.forEach(name => {
+        const button = document.createElement('button');
+        button.className = 'name-btn';
+        button.textContent = name;
+        button.onclick = () => selectName(name);
+        nameButtons.appendChild(button);
+      });
+    }
+
+    // 設置事件監聽器
+    function setupEventListeners() {
+      const nameInput = document.getElementById('nameInput');
+      nameInput.addEventListener('input', handleNameInput);
+      nameInput.addEventListener('keypress', function (e) {
+        if (e.key === 'Enter') {
+          handleNameSubmit();
+        }
+      });
+
+      const passwordInput = document.getElementById('passwordInput');
+      passwordInput.addEventListener('keypress', function (e) {
+        if (e.key === 'Enter') {
+          checkPassword();
+        }
+      });
+    }
+
+    // 處理姓名輸入
+    function handleNameInput() {
+      const nameInput = document.getElementById('nameInput');
+      const inputValue = nameInput.value.trim();
+
+      clearSelection();
+
+      if (inputValue) {
+        const usedNames = lotteryRecords.map(record => record.name);
+        if (whitelist.includes(inputValue)) {
+          if (usedNames.includes(inputValue)) {
+            showMessage('此人員已經完成抽獎！', 'error');
+            return;
+          }
+          selectName(inputValue);
+        } else {
+          highlightSimilarNames(inputValue);
+        }
+      }
+    }
+
+    // 處理姓名提交
+    function handleNameSubmit() {
+      const nameInput = document.getElementById('nameInput');
+      const inputValue = nameInput.value.trim();
+      const usedNames = lotteryRecords.map(record => record.name);
+
+      if (whitelist.includes(inputValue)) {
+        if (usedNames.includes(inputValue)) {
+          showMessage('此人員已經完成抽獎！', 'error');
+          return;
+        }
+        selectName(inputValue);
+      } else {
+        showMessage('此姓名不在白名單中，請選擇下方按鈕或輸入正確姓名', 'error');
+      }
+    }
+
+    // 高亮相似的名字
+    function highlightSimilarNames(input) {
+      const buttons = document.querySelectorAll('.name-btn');
+      buttons.forEach(btn => {
+        if (btn.textContent.includes(input)) {
+          btn.style.background = 'linear-gradient(45deg, #FFC107, #FF8F00)';
+        } else {
+          btn.style.background = 'linear-gradient(45deg, #2196F3, #1976D2)';
+        }
+      });
+    }
+
+    // 選擇名字
+    function selectName(name) {
+      const usedNames = lotteryRecords.map(record => record.name);
+      if (usedNames.includes(name)) {
+        showMessage('此人員已經完成抽獎！', 'error');
+        return;
+      }
+
+      selectedName = name;
+      document.getElementById('nameInput').value = name;
+
+      const buttons = document.querySelectorAll('.name-btn');
+      buttons.forEach(btn => {
+        if (btn.textContent === name) {
+          btn.classList.add('selected');
+          btn.style.background = 'linear-gradient(45deg, #4CAF50, #388E3C)';
+        } else {
+          btn.classList.remove('selected');
+          btn.style.background = 'linear-gradient(45deg, #2196F3, #1976D2)';
+        }
+      });
+
+      document.getElementById('lotteryBtn').disabled = false;
+      showMessage('姓名確認成功！可以開始抽獎了', 'success');
+    }
+
+    // 清除選擇
+    function clearSelection() {
+      selectedName = '';
+      const buttons = document.querySelectorAll('.name-btn');
+      buttons.forEach(btn => {
+        btn.classList.remove('selected');
+        btn.style.background = 'linear-gradient(45deg, #2196F3, #1976D2)';
+      });
+      document.getElementById('lotteryBtn').disabled = true;
+      document.getElementById('message').innerHTML = '';
+    }
+
+    // 開始抽獎
+    async function startLottery() {
+      if (!selectedName) {
+        showMessage('請先選擇或輸入您的姓名', 'error');
+        return;
+      }
+
+      const lotteryBtn = document.getElementById('lotteryBtn');
+      const resultSection = document.getElementById('resultSection');
+      const seatResult = document.getElementById('seatResult');
+
+      lotteryBtn.disabled = true;
+      lotteryBtn.textContent = '抽獎中...';
+      lotteryBtn.classList.add('spinning');
+
+      resultSection.style.display = 'none';
+
+      setTimeout(async () => {
+        const availableSeats = seats.filter(seat => !usedSeats.includes(seat));
+
+        if (availableSeats.length === 0) {
+          showMessage('所有座位都已被抽完！', 'error');
+          lotteryBtn.disabled = false;
+          lotteryBtn.textContent = '🎲 開始抽獎';
+          lotteryBtn.classList.remove('spinning');
+          return;
+        }
+
+        const randomIndex = Math.floor(Math.random() * availableSeats.length);
+        const selectedSeat = availableSeats[randomIndex];
+
+        const lotteryRecord = {
+          id: Date.now(),
+          name: selectedName,
+          seat: selectedSeat,
+          timestamp: new Date().toISOString(),
+          displayTime: new Date().toLocaleString('zh-TW')
+        };
+
+        usedSeats.push(selectedSeat);
+        lotteryRecords.push(lotteryRecord);
+
+        await saveData();
+
+        seatResult.textContent = selectedSeat;
+        resultSection.style.display = 'block';
+
+        updateSeatStatus(selectedSeat);
+        createNameButtons();
+
+        selectedName = '';
+        document.getElementById('nameInput').value = '';
+
+        lotteryBtn.disabled = true;
+        lotteryBtn.textContent = '🎲 開始抽獎';
+        lotteryBtn.classList.remove('spinning');
+
+        let zoneInfo = '';
+        if (selectedSeat.startsWith('3-')) {
+          zoneInfo = ' (第3區)';
+        } else if (selectedSeat.startsWith('2-')) {
+          zoneInfo = ' (第2區)';
+        } else if (selectedSeat.startsWith('1-')) {
+          zoneInfo = ' (第1區)';
+        }
+
+        showMessage(`恭喜！您抽到了 ${selectedSeat} 座位${zoneInfo}`, 'success');
+        updatePendingUsers();
+      }, 2000);
+    }
+
+    // 更新座位狀態
+    function updateSeatStatus(seatId) {
+      const lotterySeatElement = document.getElementById(`lottery-seat-${seatId}`);
+      if (lotterySeatElement) {
+        lotterySeatElement.classList.add('seat-taken');
+      }
+      updateStats();
+    }
+
+    // 更新統計資料
+    function updateStats() {
+      const takenCount = usedSeats.length;
+      const availableCount = seats.length - takenCount;
+      const totalCount = seats.length;
+
+      document.getElementById('lotteryTakenCount').textContent = takenCount;
+      document.getElementById('lotteryAvailableCount').textContent = availableCount;
+      document.getElementById('lotteryTotalCount').textContent = totalCount;
+
+      document.getElementById('adminTakenCount').textContent = takenCount;
+      document.getElementById('adminAvailableCount').textContent = availableCount;
+      document.getElementById('adminTotalCount').textContent = totalCount;
+    }
+
+    // 顯示訊息
+    function showMessage(text, type) {
+      const messageDiv = document.getElementById('message');
+      messageDiv.innerHTML = `<div class="${type}-message">${text}</div>`;
+
+      setTimeout(() => {
+        if (messageDiv.innerHTML.includes(text)) {
+          messageDiv.innerHTML = '';
+        }
+      }, 3000);
+    }
+
+    // 更新後台管理頁面
+    function updateAdminPage() {
+      const recordsBody = document.getElementById('recordsBody');
+      const recordCount = document.getElementById('recordCount');
+
+      recordCount.textContent = lotteryRecords.length;
+      recordsBody.innerHTML = '';
+
+      if (lotteryRecords.length === 0) {
+        recordsBody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: #999;">尚無抽獎記錄</td></tr>';
+        return;
+      }
+
+      lotteryRecords.forEach((record, index) => {
+        const row = document.createElement('tr');
+        row.innerHTML = `
+          <td>${index + 1}</td>
+          <td>${record.name}</td>
+          <td>${record.seat}</td>
+          <td>${record.displayTime}</td>
+          <td>
+            <button class="admin-btn danger" onclick="deleteRecord(${record.id})" style="padding: 5px 10px; font-size: 0.8rem;">
+              刪除
+            </button>
+          </td>
+        `;
+        recordsBody.appendChild(row);
+      });
+    }
+
+    // 更新後台座位圖表
+    function updateAdminSeatChart() {
+      document.querySelectorAll('[id^="admin-seat-"]').forEach(seat => {
+        seat.classList.remove('seat-taken');
+        seat.classList.remove('admin-seat-with-name');
+        const seatId = seat.id.replace('admin-seat-', '');
+        const letter = seatId.split('-').pop();
+        seat.textContent = letter;
+      });
+
+      lotteryRecords.forEach(record => {
+        const adminSeatElement = document.getElementById(`admin-seat-${record.seat}`);
+        if (adminSeatElement) {
+          adminSeatElement.classList.add('seat-taken');
+          adminSeatElement.classList.add('admin-seat-with-name');
+          adminSeatElement.textContent = record.name;
+        }
+      });
+
+      updateStats();
+    }
+
+    // 更新所有座位圖表
+    function updateSeatCharts() {
+      document.querySelectorAll('[id^="lottery-seat-"]').forEach(seat => {
+        seat.classList.remove('seat-taken');
+      });
+
+      usedSeats.forEach(seatId => {
+        const lotterySeatElement = document.getElementById(`lottery-seat-${seatId}`);
+        if (lotterySeatElement) {
+          lotterySeatElement.classList.add('seat-taken');
+        }
+      });
+
+      if (document.getElementById('admin-page').classList.contains('active')) {
+        updateAdminSeatChart();
+      }
+
+      updateStats();
+    }
+
+    // 刪除記錄
+    async function deleteRecord(recordId) {
+      const record = lotteryRecords.find(r => r.id === recordId);
+      if (!record) return;
+
+      lotteryRecords = lotteryRecords.filter(r => r.id !== recordId);
+      usedSeats = usedSeats.filter(seat => seat !== record.seat);
+
+      await saveData();
+
+      updateAdminPage();
+      updateSeatCharts();
+      createNameButtons();
+      updatePendingUsers();
+
+      showMessage(`已刪除 ${record.name} 的記錄 (${record.seat})`, 'success');
+    }
+
+    // 清除所有資料
+    async function clearAllData() {
+      if (!confirm('確定要清除所有資料嗎？此操作無法復原！')) return;
+
+      lotteryRecords = [];
+      usedSeats = [
+        '2-1A', '2-1B',
+        '1-3A', '1-3B', '1-3C', '1-3D',
+        '1-4A', '1-4B', '1-4C', '1-4D'
+      ];
+
+      try {
+        if (window.useFirebase && window.firebaseAPI) {
+          const {db, ref, remove} = window.firebaseAPI;
+          await remove(ref(db, "records"));
+        }
+        localStorage.removeItem('lotteryRecords');
+      } catch (error) {
+        console.error('清除資料時發生錯誤:', error);
+      }
+
+      updateAdminPage();
+      updateSeatCharts();
+      createNameButtons();
+      updatePendingUsers();
+      showMessage('已清除所有抽獎資料', 'success');
+    }
+
+    // 匯出座位表
+    function exportSeatChart() {
+      if (lotteryRecords.length === 0) {
+        alert('目前沒有抽獎記錄，無法匯出座位表');
+        return;
+      }
+
+      updateAdminSeatChart();
+      exportSimpleTextChart();
+    }
+
+    // 匯出文字版座位表
+    function exportSimpleTextChart() {
+      let content = '餐廳座位表 - 人名顯示\n';
+      content += '===================\n\n';
+
+      const zones = {
+        '第3區 (12:10分出發)': [],
+        '第2區 (12:20分出發)': [],
+        '第1區 (12:20分出發)': []
+      };
+
+      lotteryRecords.forEach(record => {
+        if (record.seat.startsWith('3-')) {
+          zones['第3區 (12:10分出發)'].push(record);
+        } else if (record.seat.startsWith('2-')) {
+          zones['第2區 (12:20分出發)'].push(record);
+        } else if (record.seat.startsWith('1-')) {
+          zones['第1區 (12:20分出發)'].push(record);
+        }
+      });
+
+      Object.entries(zones).forEach(([zoneName, records]) => {
+        if (records.length > 0) {
+          content += `${zoneName}:\n`;
+          records.sort((a, b) => a.seat.localeCompare(b.seat));
+          records.forEach(record => {
+            content += `  ${record.seat}: ${record.name}\n`;
+          });
+          content += '\n';
+        }
+      });
+
+      content += `總共 ${lotteryRecords.length} 個座位\n`;
+      content += `生成時間：${new Date().toLocaleString('zh-TW')}`;
+
+      const blob = new Blob([content], {type: 'text/plain;charset=utf-8'});
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `餐廳座位表_${new Date().toISOString().split('T')[0]}.txt`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+
+    // 頁面載入完成後初始化
+    window.addEventListener('load', init);
+  </script>
+
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'Arial', '微軟正黑體', sans-serif;
+      background: linear-gradient(135deg, #2196F3 0%, #1976D2 100%);
+      min-height: 100vh;
+      color: #333;
+    }
+
+    .navbar {
+      background: rgba(255, 255, 255, 0.95);
+      padding: 15px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+    }
+
+    .nav-title {
+      font-size: 1.5rem;
+      font-weight: bold;
+      color: #1565C0;
+    }
+
+    .nav-buttons {
+      display: flex;
+      gap: 10px;
+    }
+
+    .nav-btn {
+      padding: 10px 20px;
+      background: linear-gradient(45deg, #2196F3, #1976D2);
+      color: white;
+      border: none;
+      border-radius: 25px;
+      cursor: pointer;
+      font-size: 0.9rem;
+      transition: all 0.3s ease;
+    }
+
+    .nav-btn:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 5px 15px rgba(33, 150, 243, 0.3);
+    }
+
+    .nav-btn.active {
+      background: linear-gradient(45deg, #4CAF50, #388E3C);
+    }
+
+    .main-container {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: calc(100vh - 70px);
+      padding: 20px;
+    }
+
+    .container {
+      background: rgba(255, 255, 255, 0.95);
+      border-radius: 20px;
+      padding: 40px;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.1);
+      backdrop-filter: blur(10px);
+      text-align: center;
+      max-width: 1200px;
+      width: 95%;
+      transition: all 0.3s ease;
+    }
+
+    .page {
+      display: none;
+    }
+
+    .page.active {
+      display: block;
+    }
+
+    /* 登入頁面樣式 */
+    .login-container {
+      max-width: 400px;
+      margin: 0 auto;
+      text-align: center;
+    }
+
+    .login-title {
+      color: #1565C0;
+      margin-bottom: 30px;
+      font-size: 2rem;
+    }
+
+    .password-input {
+      width: 100%;
+      padding: 15px 20px;
+      font-size: 1.2rem;
+      border: 2px solid #e2e8f0;
+      border-radius: 12px;
+      outline: none;
+      transition: all 0.3s ease;
+      background: rgba(255, 255, 255, 0.8);
+      margin-bottom: 20px;
+    }
+
+    .password-input:focus {
+      border-color: #2196F3;
+      box-shadow: 0 0 20px rgba(33, 150, 243, 0.3);
+      transform: scale(1.02);
+    }
+
+    .login-btn {
+      background: linear-gradient(45deg, #4CAF50, #388E3C);
+      color: white;
+      border: none;
+      padding: 15px 40px;
+      font-size: 1.1rem;
+      border-radius: 25px;
+      cursor: pointer;
+      transition: all 0.3s ease;
+      width: 100%;
+    }
+
+    .login-btn:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 16px rgba(76, 175, 80, 0.3);
+    }
+
+    /* 後台標籤頁樣式 */
+    .admin-tabs {
+      display: flex;
+      margin-bottom: 20px;
+      border-bottom: 2px solid #e2e8f0;
+    }
+
+    .admin-tab {
+      padding: 15px 25px;
+      background: none;
+      border: none;
+      font-size: 1rem;
+      cursor: pointer;
+      transition: all 0.3s ease;
+      border-bottom: 3px solid transparent;
+    }
+
+    .admin-tab.active {
+      color: #2196F3;
+      border-bottom-color: #2196F3;
+      font-weight: bold;
+    }
+
+    .admin-tab:hover {
+      background: rgba(33, 150, 243, 0.1);
+    }
+
+    .admin-tab-content {
+      display: none;
+    }
+
+    .admin-tab-content.active {
+      display: block;
+    }
+
+    /* 未抽獎人員清單樣式 */
+    .pending-users {
+      background: white;
+      border-radius: 10px;
+      padding: 20px;
+      margin-top: 20px;
+      border: 1px solid #e2e8f0;
+    }
+
+    .pending-count {
+      font-size: 1.2rem;
+      font-weight: bold;
+      color: #2d3748;
+      margin-bottom: 15px;
+    }
+
+    .pending-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+      gap: 10px;
+    }
+
+    .pending-user {
+      background: linear-gradient(45deg, #FF9800, #F57C00);
+      color: white;
+      padding: 10px;
+      border-radius: 8px;
+      font-weight: bold;
+      text-align: center;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
+    }
+
+    h1 {
+      color: #1565C0;
+      margin-bottom: 30px;
+      font-size: 2.5rem;
+      text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.1);
+    }
+
+    .input-section {
+      margin-bottom: 30px;
+    }
+
+    .name-input {
+      width: 100%;
+      padding: 15px 20px;
+      font-size: 1.2rem;
+      border: 2px solid #e2e8f0;
+      border-radius: 12px;
+      outline: none;
+      transition: all 0.3s ease;
+      background: rgba(255, 255, 255, 0.8);
+    }
+
+    .name-input:focus {
+      border-color: #2196F3;
+      box-shadow: 0 0 20px rgba(33, 150, 243, 0.3);
+      transform: scale(1.02);
+    }
+
+    .name-buttons {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 10px;
+      margin-top: 20px;
+    }
+
+    .name-btn {
+      padding: 12px 20px;
+      background: linear-gradient(45deg, #2196F3, #1976D2);
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 1rem;
+      transition: all 0.3s ease;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .name-btn::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: -100%;
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.3), transparent);
+      transition: left 0.5s;
+    }
+
+    .name-btn:hover::before {
+      left: 100%;
+    }
+
+    .name-btn:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 16px rgba(33, 150, 243, 0.3);
+    }
+
+    .name-btn.selected {
+      background: linear-gradient(45deg, #4CAF50, #388E3C);
+      transform: scale(1.05);
+    }
+
+    .lottery-btn {
+      background: linear-gradient(45deg, #FF5722, #D84315);
+      color: white;
+      border: none;
+      padding: 18px 40px;
+      font-size: 1.3rem;
+      border-radius: 50px;
+      cursor: pointer;
+      transition: all 0.3s ease;
+      margin: 20px 0;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .lottery-btn:hover {
+      transform: translateY(-3px);
+      box-shadow: 0 10px 25px rgba(255, 87, 34, 0.4);
+    }
+
+    .lottery-btn:disabled {
+      background: #cbd5e0;
+      cursor: not-allowed;
+      transform: none;
+      box-shadow: none;
+    }
+
+    .result-section {
+      margin-top: 30px;
+      padding: 20px;
+      background: rgba(255, 255, 255, 0.7);
+      border-radius: 15px;
+      border: 2px dashed #2196F3;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .result-text {
+      font-size: 1.8rem;
+      font-weight: bold;
+      color: #2d3748;
+      margin: 10px 0;
+    }
+
+    .seat-number {
+      font-size: 3rem;
+      color: #2196F3;
+      font-weight: bold;
+      text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.1);
+      animation: bounce 0.6s ease-in-out;
+    }
+
+    @keyframes bounce {
+
+      0%,
+      20%,
+      60%,
+      100% {
+        transform: translateY(0);
+      }
+
+      40% {
+        transform: translateY(-20px);
+      }
+
+      80% {
+        transform: translateY(-10px);
+      }
+    }
+
+    .spinning {
+      animation: spin 2s linear infinite;
+    }
+
+    @keyframes spin {
+      from {
+        transform: rotate(0deg);
+      }
+
+      to {
+        transform: rotate(720deg);
+      }
+    }
+
+    .error-message {
+      color: #e53e3e;
+      background: rgba(254, 178, 178, 0.3);
+      padding: 10px;
+      border-radius: 8px;
+      margin: 10px 0;
+      border: 1px solid #feb2b2;
+    }
+
+    .success-message {
+      color: #38a169;
+      background: rgba(154, 230, 180, 0.3);
+      padding: 10px;
+      border-radius: 8px;
+      margin: 10px 0;
+      border: 1px solid #9ae6b4;
+    }
+
+    /* 後台管理樣式 */
+    .admin-section {
+      text-align: left;
+      margin-bottom: 20px;
+    }
+
+    .admin-controls {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+
+    .admin-btn {
+      padding: 10px 20px;
+      background: linear-gradient(45deg, #4CAF50, #388E3C);
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.9rem;
+      transition: all 0.3s ease;
+    }
+
+    .admin-btn:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 5px 15px rgba(76, 175, 80, 0.3);
+    }
+
+    .admin-btn.danger {
+      background: linear-gradient(45deg, #f44336, #d32f2f);
+    }
+
+    .admin-btn.danger:hover {
+      box-shadow: 0 5px 15px rgba(244, 67, 54, 0.3);
+    }
+
+    .records-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 20px;
+      background: white;
+      border-radius: 8px;
+      overflow: hidden;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+    }
+
+    .records-table th,
+    .records-table td {
+      padding: 12px 15px;
+      text-align: left;
+      border-bottom: 1px solid #e0e0e0;
+    }
+
+    .records-table th {
+      background: linear-gradient(45deg, #2196F3, #1976D2);
+      color: white;
+      font-weight: bold;
+    }
+
+    .records-table tr:hover {
+      background: #f5f5f5;
+    }
+
+    /* 座位圖表樣式 */
+    .seating-chart {
+      background: white;
+      border-radius: 10px;
+      padding: 20px;
+      margin-top: 20px;
+      border: 1px solid #e2e8f0;
+    }
+
+    .chart-title {
+      text-align: center;
+      font-size: 1.2rem;
+      font-weight: bold;
+      color: #2d3748;
+      margin-bottom: 15px;
+    }
+
+    .zone-section {
+      margin-bottom: 20px;
+      padding: 15px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+      overflow-x: auto;
+    }
+
+    .zone-title {
+      font-weight: bold;
+      margin-bottom: 15px;
+      padding: 10px;
+      border-radius: 5px;
+      color: white;
+      text-align: center;
+      font-size: 18px;
+    }
+
+    .zone1-bg {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    }
+
+    .zone2-bg {
+      background: linear-gradient(135deg, #f39c12 0%, #e67e22 100%);
+    }
+
+    .zone3-bg {
+      background: linear-gradient(135deg, #e67e22 0%, #d35400 100%);
+    }
+
+    /* 第3區專用網格樣式 */
+    .zone1-grid {
+      position: relative;
+      width: 100%;
+      max-width: 580px;
+      height: 520px;
+      background: #fafafa;
+      border: 2px solid #dee2e6;
+      border-radius: 8px;
+      margin: 0 auto;
+      overflow: hidden;
+    }
+
+    /* 橙色方塊樣式 */
+    .table-box {
+      position: absolute;
+      background: linear-gradient(145deg, #ff9500, #e67e22);
+      border: 3px solid #2c3e50;
+      border-radius: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      color: #2c3e50;
+      font-size: 14px;
+      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+      transition: transform 0.2s ease;
+    }
+
+    .table-box:hover {
+      transform: scale(1.05);
+      box-shadow: 0 6px 12px rgba(0, 0, 0, 0.3);
+    }
+
+    /* 座位圓點樣式 */
+    .seat-dot {
+      position: absolute;
+      background: linear-gradient(145deg, #2c3e50, #34495e);
+      border: 2px solid #1a252f;
+      border-radius: 50%;
+      width: 28px;
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      color: white;
+      font-size: 10px;
+      box-shadow: 0 3px 6px rgba(0, 0, 0, 0.3);
+      transition: all 0.3s ease;
+    }
+
+    .seat-dot.seat-taken {
+      background: linear-gradient(145deg, #2196F3, #1976D2) !important;
+      border-color: #0D47A1 !important;
+      animation: pulse 1s ease-in-out;
+      transform: scale(1.1);
+    }
+
+    .seat-dot:hover {
+      transform: scale(1.1);
+      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.4);
+    }
+
+    /* 後台管理座位樣式 - 顯示人名時調整 */
+    .seat-dot.admin-seat-with-name {
+      font-size: 8px !important;
+      padding: 2px;
+      text-align: center;
+      line-height: 1;
+      overflow: visible;
+      word-break: break-all;
+      width: 36px !important;
+      height: 36px !important;
+      border-radius: 8px !important;
+      white-space: normal;
+    }
+
+    /* 桌子定位 */
+    .table-3-9 {
+      left: 70px;
+      top: 25px;
+      width: 60px;
+      height: 70px;
+    }
+
+    .table-3-8 {
+      left: 280px;
+      top: 25px;
+      width: 60px;
+      height: 70px;
+    }
+
+    .table-3-10 {
+      left: 70px;
+      top: 150px;
+      width: 60px;
+      height: 100px;
+    }
+
+    .table-3-7 {
+      left: 380px;
+      top: 140px;
+      width: 60px;
+      height: 50px;
+    }
+
+    .table-3-5 {
+      left: 380px;
+      top: 230px;
+      width: 60px;
+      height: 50px;
+    }
+
+    .table-3-3 {
+      left: 380px;
+      top: 320px;
+      width: 60px;
+      height: 50px;
+    }
+
+    .table-3-1 {
+      left: 380px;
+      top: 410px;
+      width: 60px;
+      height: 50px;
+    }
+
+    /* 座位圓點定位 */
+    .seat-3-9C {
+      left: 30px;
+      top: 25px;
+    }
+
+    .seat-3-9D {
+      left: 30px;
+      top: 65px;
+    }
+
+    .seat-3-9B {
+      left: 140px;
+      top: 25px;
+    }
+
+    .seat-3-9A {
+      left: 140px;
+      top: 65px;
+    }
+
+    .seat-3-8C {
+      left: 240px;
+      top: 25px;
+    }
+
+    .seat-3-8D {
+      left: 240px;
+      top: 65px;
+    }
+
+    .seat-3-8B {
+      left: 350px;
+      top: 25px;
+    }
+
+    .seat-3-8A {
+      left: 350px;
+      top: 65px;
+    }
+
+    .seat-3-10D {
+      left: 30px;
+      top: 150px;
+    }
+
+    .seat-3-10E {
+      left: 30px;
+      top: 185px;
+    }
+
+    .seat-3-10F {
+      left: 30px;
+      top: 220px;
+    }
+
+    .seat-3-10C {
+      left: 140px;
+      top: 150px;
+    }
+
+    .seat-3-10B {
+      left: 140px;
+      top: 185px;
+    }
+
+    .seat-3-10A {
+      left: 140px;
+      top: 220px;
+    }
+
+    .seat-3-7C {
+      left: 340px;
+      top: 140px;
+    }
+
+    .seat-3-7D {
+      left: 340px;
+      top: 180px;
+    }
+
+    .seat-3-7B {
+      left: 450px;
+      top: 140px;
+    }
+
+    .seat-3-7A {
+      left: 450px;
+      top: 180px;
+    }
+
+    .seat-3-5C {
+      left: 340px;
+      top: 230px;
+    }
+
+    .seat-3-5D {
+      left: 340px;
+      top: 270px;
+    }
+
+    .seat-3-5B {
+      left: 450px;
+      top: 230px;
+    }
+
+    .seat-3-5A {
+      left: 450px;
+      top: 270px;
+    }
+
+    .seat-3-3C {
+      left: 340px;
+      top: 320px;
+    }
+
+    .seat-3-3D {
+      left: 340px;
+      top: 360px;
+    }
+
+    .seat-3-3B {
+      left: 450px;
+      top: 320px;
+    }
+
+    .seat-3-3A {
+      left: 450px;
+      top: 360px;
+    }
+
+    .seat-3-1C {
+      left: 340px;
+      top: 410px;
+    }
+
+    .seat-3-1D {
+      left: 340px;
+      top: 450px;
+    }
+
+    .seat-3-1B {
+      left: 450px;
+      top: 410px;
+    }
+
+    .seat-3-1A {
+      left: 450px;
+      top: 450px;
+    }
+
+    /* 第2區專用表格樣式 */
+    .zone2-table {
+      display: flex;
+      justify-content: center;
+      gap: 15px;
+      background: #fafafa;
+      padding: 30px;
+      border-radius: 10px;
+      border: 2px solid #dee2e6;
+      flex-wrap: wrap;
+    }
+
+    .column-group {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .yellow-box {
+      width: 60px;
+      height: 45px;
+      background: linear-gradient(145deg, #f1c40f, #f39c12);
+      border: 3px solid #2c3e50;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      font-size: 14px;
+      color: #2c3e50;
+      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+      transition: transform 0.2s ease;
+    }
+
+    .yellow-box:hover {
+      transform: scale(1.05);
+      box-shadow: 0 6px 12px rgba(0, 0, 0, 0.3);
+    }
+
+    .zone2-dot {
+      width: 32px;
+      height: 32px;
+      background: linear-gradient(145deg, #2c3e50, #34495e);
+      border: 2px solid #1a252f;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      color: white;
+      font-size: 12px;
+      box-shadow: 0 3px 6px rgba(0, 0, 0, 0.3);
+      transition: all 0.3s ease;
+    }
+
+    .zone2-dot:hover {
+      transform: scale(1.1);
+      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.4);
+    }
+
+    .zone2-dot.seat-taken {
+      background: linear-gradient(145deg, #2196F3, #1976D2) !important;
+      border-color: #0D47A1 !important;
+      animation: pulse 1s ease-in-out;
+      transform: scale(1.1);
+    }
+
+    .zone2-dot.admin-seat-with-name {
+      font-size: 8px !important;
+      padding: 2px;
+      text-align: center;
+      line-height: 1;
+      overflow: visible;
+      word-break: break-all;
+      width: 40px !important;
+      height: 40px !important;
+      border-radius: 8px !important;
+      white-space: normal;
+    }
+
+    .dot-pair {
+      display: flex;
+      gap: 5px;
+    }
+
+    /* 第1區專用底部橫排樣式 */
+    .zone3-container {
+      display: flex;
+      justify-content: center;
+      gap: 15px;
+      background: #fafafa;
+      padding: 30px;
+      border-radius: 10px;
+      border: 2px solid #dee2e6;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+    }
+
+    .zone3-group {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .zone3-table {
+      width: 45px;
+      height: 60px;
+      background: linear-gradient(145deg, #fd7e14, #e67e22);
+      border: 3px solid #2c3e50;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      font-size: 14px;
+      color: white;
+      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
+      transition: transform 0.2s ease;
+    }
+
+    .zone3-table:hover {
+      transform: scale(1.05);
+      box-shadow: 0 6px 12px rgba(0, 0, 0, 0.3);
+    }
+
+    .zone3-dot {
+      width: 32px;
+      height: 32px;
+      border: 2px solid #1a252f;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      color: white;
+      font-size: 12px;
+      box-shadow: 0 3px 6px rgba(0, 0, 0, 0.3);
+      transition: all 0.3s ease;
+    }
+
+    .zone3-dot.normal {
+      background: linear-gradient(145deg, #2c3e50, #34495e);
+    }
+
+    .zone3-dot.special {
+      background: linear-gradient(145deg, #ae2727, #cc2e2e);
+      border-color: #000000;
+    }
+
+    .zone3-dot:hover {
+      transform: scale(1.1);
+      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.4);
+    }
+
+    .zone3-dot.seat-taken {
+      background: linear-gradient(145deg, #2196F3, #1976D2) !important;
+      border-color: #0D47A1 !important;
+      animation: pulse 1s ease-in-out;
+      transform: scale(1.1);
+    }
+
+    .zone3-dot.admin-seat-with-name {
+      font-size: 8px !important;
+      padding: 2px;
+      text-align: center;
+      line-height: 1;
+      overflow: visible;
+      word-break: break-all;
+      width: 40px !important;
+      height: 40px !important;
+      border-radius: 8px !important;
+      white-space: normal;
+    }
+
+    .seat-column {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .table-layout {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .stats-bar {
+      display: flex;
+      justify-content: space-around;
+      background: #f8f9fa;
+      padding: 10px;
+      border-radius: 8px;
+      margin-top: 15px;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .stat-item {
+      text-align: center;
+    }
+
+    .stat-number {
+      font-size: 1.5rem;
+      font-weight: bold;
+      color: #2d3748;
+    }
+
+    .stat-label {
+      font-size: 0.8rem;
+      color: #718096;
+    }
+
+    @keyframes pulse {
+      0% {
+        transform: scale(1);
+      }
+
+      50% {
+        transform: scale(1.1);
+      }
+
+      100% {
+        transform: scale(1);
+      }
+    }
+
+    /* 響應式設計 */
+    @media (max-width: 768px) {
+      .container {
+        width: 95%;
+        padding: 20px;
+        margin: 10px;
+      }
+
+      .nav-buttons {
+        flex-direction: column;
+        gap: 5px;
+      }
+
+      .nav-btn {
+        padding: 8px 15px;
+        font-size: 0.8rem;
+      }
+
+      .admin-tabs {
+        flex-direction: column;
+      }
+
+      .admin-tab {
+        padding: 12px 20px;
+      }
+
+      .pending-grid {
+        grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+      }
+
+      .zone1-grid {
+        max-width: 480px;
+        height: 420px;
+        transform: scale(0.85);
+        transform-origin: center;
+      }
+
+      .zone2-table {
+        gap: 10px;
+        padding: 20px;
+      }
+
+      .yellow-box {
+        width: 50px;
+        height: 40px;
+        font-size: 12px;
+      }
+
+      .zone2-dot {
+        width: 28px;
+        height: 28px;
+        font-size: 10px;
+      }
+
+      .zone3-container {
+        gap: 10px;
+        padding: 20px;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+      }
+
+      .zone3-table {
+        width: 40px;
+        height: 50px;
+        font-size: 12px;
+        flex-shrink: 0;
+      }
+
+      .zone3-dot {
+        width: 28px;
+        height: 28px;
+        font-size: 10px;
+      }
+    }
+
+    @media (max-width: 480px) {
+      .container {
+        width: 98%;
+        padding: 15px;
+        margin: 5px;
+      }
+
+      .navbar {
+        flex-direction: column;
+        gap: 10px;
+        text-align: center;
+      }
+
+      .pending-grid {
+        grid-template-columns: repeat(auto-fill, minmax(80px, 1fr));
+      }
+
+      .zone1-grid {
+        max-width: 320px;
+        height: 280px;
+        transform: scale(0.6);
+      }
+
+      .zone3-container {
+        justify-content: flex-start;
+        overflow-x: auto;
+        padding: 15px;
+      }
+
+      .zone3-group {
+        flex-shrink: 0;
+      }
+
+      .zone3-table {
+        width: 35px;
+        height: 45px;
+        font-size: 11px;
+      }
+
+      .zone3-dot {
+        width: 24px;
+        height: 24px;
+        font-size: 9px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <!-- 導覽列 -->
+  <div class="navbar">
+    <div class="nav-title">🍽️ 餐廳位置抽獎系統</div>
+    <div class="nav-buttons">
+      <button class="nav-btn active" onclick="showPage('lottery')">抽獎頁面</button>
+      <button class="nav-btn" onclick="showPage('login')">後台管理</button>
+    </div>
+  </div>
+
+  <div class="main-container">
+    <div class="container">
+      <!-- 抽獎頁面 -->
+      <div id="lottery-page" class="page active">
+        <h1>🍽️ 餐廳位置抽獎</h1>
+
+        <div class="input-section">
+          <input type="text" class="name-input" id="nameInput" placeholder="請輸入您的姓名..." maxlength="20">
+
+          <div class="name-buttons" id="nameButtons">
+            <!-- 名字按鈕會在這裡動態生成 -->
+          </div>
+
+          <div id="message"></div>
+        </div>
+
+        <button class="lottery-btn" id="lotteryBtn" onclick="startLottery()" disabled>
+          🎲 開始抽獎
+        </button>
+
+        <div class="result-section" id="resultSection" style="display: none;">
+          <div>
+            <div class="result-text">恭喜！您的座位是：</div>
+            <div class="seat-number" id="seatResult"></div>
+            <div class="chart-title">座位區於進門後右側</div>
+          </div>
+        </div>
+
+        <!-- 座位圖表 - 抽獎頁面版本（不顯示人名） -->
+        <div class="seating-chart" id="lotterySeatingChart">
+          <div class="chart-title">📍 座位配置圖 - 已選位置</div>
+
+          <!-- 第3區 圓桌 -->
+          <div class="zone-section">
+            <div class="zone-title zone1-bg">第3區【12:10分出發】</div>
+            <div class="zone1-grid" id="lottery-zone1-seats">
+              <!-- 桌子方塊 -->
+              <div class="table-box table-3-9">3-9</div>
+              <div class="table-box table-3-8">3-8</div>
+              <div class="table-box table-3-10">3-10</div>
+              <div class="table-box table-3-7">3-7</div>
+              <div class="table-box table-3-5">3-5</div>
+              <div class="table-box table-3-3">3-3</div>
+              <div class="table-box table-3-1">3-1</div>
+
+              <!-- 座位圓點 -->
+              <!-- 3-9桌座位 -->
+              <div class="seat-dot seat-3-9C" id="lottery-seat-3-9C">C</div>
+              <div class="seat-dot seat-3-9D" id="lottery-seat-3-9D">D</div>
+              <div class="seat-dot seat-3-9B" id="lottery-seat-3-9B">B</div>
+              <div class="seat-dot seat-3-9A" id="lottery-seat-3-9A">A</div>
+
+              <!-- 3-8桌座位 -->
+              <div class="seat-dot seat-3-8C" id="lottery-seat-3-8C">C</div>
+              <div class="seat-dot seat-3-8D" id="lottery-seat-3-8D">D</div>
+              <div class="seat-dot seat-3-8B" id="lottery-seat-3-8B">B</div>
+              <div class="seat-dot seat-3-8A" id="lottery-seat-3-8A">A</div>
+
+              <!-- 3-10桌座位 - 6個座位 -->
+              <div class="seat-dot seat-3-10D" id="lottery-seat-3-10D">D</div>
+              <div class="seat-dot seat-3-10E" id="lottery-seat-3-10E">E</div>
+              <div class="seat-dot seat-3-10F" id="lottery-seat-3-10F">F</div>
+              <div class="seat-dot seat-3-10C" id="lottery-seat-3-10C">C</div>
+              <div class="seat-dot seat-3-10B" id="lottery-seat-3-10B">B</div>
+              <div class="seat-dot seat-3-10A" id="lottery-seat-3-10A">A</div>
+
+              <!-- 3-7桌座位 -->
+              <div class="seat-dot seat-3-7C" id="lottery-seat-3-7C">C</div>
+              <div class="seat-dot seat-3-7D" id="lottery-seat-3-7D">D</div>
+              <div class="seat-dot seat-3-7B" id="lottery-seat-3-7B">B</div>
+              <div class="seat-dot seat-3-7A" id="lottery-seat-3-7A">A</div>
+
+              <!-- 3-5桌座位 -->
+              <div class="seat-dot seat-3-5C" id="lottery-seat-3-5C">C</div>
+              <div class="seat-dot seat-3-5D" id="lottery-seat-3-5D">D</div>
+              <div class="seat-dot seat-3-5B" id="lottery-seat-3-5B">B</div>
+              <div class="seat-dot seat-3-5A" id="lottery-seat-3-5A">A</div>
+
+              <!-- 3-3桌座位 -->
+              <div class="seat-dot seat-3-3C" id="lottery-seat-3-3C">C</div>
+              <div class="seat-dot seat-3-3D" id="lottery-seat-3-3D">D</div>
+              <div class="seat-dot seat-3-3B" id="lottery-seat-3-3B">B</div>
+              <div class="seat-dot seat-3-3A" id="lottery-seat-3-3A">A</div>
+
+              <!-- 3-1桌座位 -->
+              <div class="seat-dot seat-3-1C" id="lottery-seat-3-1C">C</div>
+              <div class="seat-dot seat-3-1D" id="lottery-seat-3-1D">D</div>
+              <div class="seat-dot seat-3-1B" id="lottery-seat-3-1B">B</div>
+              <div class="seat-dot seat-3-1A" id="lottery-seat-3-1A">A</div>
+            </div>
+          </div>
+
+          <!-- 第2區 長桌 -->
+          <div class="zone-section">
+            <div class="zone-title zone2-bg">第2區【12:20分出發】</div>
+            <div class="zone2-table" id="lottery-zone2-seats">
+              <!-- 第一列：2-1 -->
+              <div class="column-group">
+                <div class="zone3-dot special" id="lottery-seat-2-1A">A</div>
+                <div class="yellow-box">2-1</div>
+                <div class="zone3-dot special" id="lottery-seat-2-1B">B</div>
+              </div>
+
+              <!-- 第二列：2-2 -->
+              <div class="column-group">
+                <div class="dot-pair">
+                  <div class="zone2-dot" id="lottery-seat-2-2A">A</div>
+                  <div class="zone2-dot" id="lottery-seat-2-2B">B</div>
+                </div>
+                <div class="yellow-box">2-2</div>
+                <div class="dot-pair">
+                  <div class="zone2-dot" id="lottery-seat-2-2C">C</div>
+                  <div class="zone2-dot" id="lottery-seat-2-2D">D</div>
+                </div>
+              </div>
+
+              <!-- 第三列：2-4 -->
+              <div class="column-group">
+                <div class="dot-pair">
+                  <div class="zone2-dot" id="lottery-seat-2-4A">A</div>
+                  <div class="zone2-dot" id="lottery-seat-2-4B">B</div>
+                </div>
+                <div class="yellow-box">2-4</div>
+                <div class="dot-pair">
+                  <div class="zone2-dot" id="lottery-seat-2-4C">C</div>
+                  <div class="zone2-dot" id="lottery-seat-2-4D">D</div>
+                </div>
+              </div>
+
+              <!-- 第四列：2-6 -->
+              <div class="column-group">
+                <div class="dot-pair">
+                  <div class="zone2-dot" id="lottery-seat-2-6A">A</div>
+                  <div class="zone2-dot" id="lottery-seat-2-6B">B</div>
+                </div>
+                <div class="yellow-box">2-6</div>
+                <div class="dot-pair">
+                  <div class="zone2-dot" id="lottery-seat-2-6C">C</div>
+                  <div class="zone2-dot" id="lottery-seat-2-6D">D</div>
+                </div>
+              </div>
+
+              <!-- 第五列：2-8 -->
+              <div class="column-group">
+                <div class="dot-pair">
+                  <div class="zone2-dot" id="lottery-seat-2-8A">A</div>
+                  <div class="zone2-dot" id="lottery-seat-2-8B">B</div>
+                </div>
+                <div class="yellow-box">2-8</div>
+                <div class="dot-pair">
+                  <div class="zone2-dot" id="lottery-seat-2-8C">C</div>
+                  <div class="zone2-dot" id="lottery-seat-2-8D">D</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 第1區 方桌 -->
+          <div class="zone-section">
+            <div class="zone-title zone3-bg">第1區【12:20分出發】</div>
+            <div class="zone3-container" id="lottery-zone3-seats">
+              <!-- 第一組：1-1 -->
+              <div class="zone3-group">
+                <div class="table-layout">
+                  <div class="seat-column">
+                    <div class="zone3-dot normal" id="lottery-seat-1-1B">B</div>
+                    <div class="zone3-dot normal" id="lottery-seat-1-1A">A</div>
+                  </div>
+                  <div class="zone3-table">1-1</div>
+                  <div class="seat-column">
+                    <div class="zone3-dot normal" id="lottery-seat-1-1C">C</div>
+                    <div class="zone3-dot normal" id="lottery-seat-1-1D">D</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 第二組：1-2 -->
+              <div class="zone3-group">
+                <div class="table-layout">
+                  <div class="seat-column">
+                    <div class="zone3-dot normal" id="lottery-seat-1-2B">B</div>
+                    <div class="zone3-dot normal" id="lottery-seat-1-2A">A</div>
+                  </div>
+                  <div class="zone3-table">1-2</div>
+                  <div class="seat-column">
+                    <div class="zone3-dot normal" id="lottery-seat-1-2C">C</div>
+                    <div class="zone3-dot normal" id="lottery-seat-1-2D">D</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 第三組：1-3 -->
+              <div class="zone3-group">
+                <div class="table-layout">
+                  <div class="seat-column">
+                    <div class="zone3-dot special" id="lottery-seat-1-3B">B</div>
+                    <div class="zone3-dot special" id="lottery-seat-1-3A">A</div>
+                  </div>
+                  <div class="zone3-table">1-3</div>
+                  <div class="seat-column">
+                    <div class="zone3-dot special" id="lottery-seat-1-3C">C</div>
+                    <div class="zone3-dot special" id="lottery-seat-1-3D">D</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 第四組：1-4 -->
+              <div class="zone3-group">
+                <div class="table-layout">
+                  <div class="seat-column">
+                    <div class="zone3-dot special" id="lottery-seat-1-4B">B</div>
+                    <div class="zone3-dot special" id="lottery-seat-1-4A">A</div>
+                  </div>
+                  <div class="zone3-table">1-4</div>
+                  <div class="seat-column">
+                    <div class="zone3-dot special" id="lottery-seat-1-4C">C</div>
+                    <div class="zone3-dot special" id="lottery-seat-1-4D">D</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 統計資料 -->
+          <div class="stats-bar">
+            <div class="stat-item">
+              <div class="stat-number" id="lotteryTakenCount">0</div>
+              <div class="stat-label">已選位置</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-number" id="lotteryAvailableCount">46</div>
+              <div class="stat-label">剩餘位置</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-number" id="lotteryTotalCount">46</div>
+              <div class="stat-label">總位置</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 登入頁面 -->
+      <div id="login-page" class="page">
+        <div class="login-container">
+          <h2 class="login-title">🔐 後台管理登入</h2>
+          <input type="password" class="password-input" id="passwordInput" placeholder="請輸入管理密碼..." maxlength="50">
+          <button class="login-btn" onclick="checkPassword()">登入</button>
+          <div id="loginMessage"></div>
+        </div>
+      </div>
+
+      <!-- 後台管理頁面 -->
+      <div id="admin-page" class="page">
+        <h1>📊 後台管理</h1>
+
+        <!-- 標籤頁 -->
+        <div class="admin-tabs">
+          <button class="admin-tab active" onclick="showAdminTab('records')">抽獎記錄</button>
+          <button class="admin-tab" onclick="showAdminTab('pending')">未抽獎人員</button>
+          <button class="admin-tab" onclick="showAdminTab('seats')">座位圖表</button>
+        </div>
+
+        <!-- 抽獎記錄標籤 -->
+        <div id="admin-records" class="admin-tab-content active">
+          <div class="admin-section">
+            <h3>系統控制</h3>
+            <div class="admin-controls">
+              <button class="admin-btn" onclick="exportSeatChart()">匯出座位表</button>
+              <button class="admin-btn danger" onclick="clearAllData()">清除所有資料</button>
+              <button class="admin-btn" onclick="logout()">登出</button>
+            </div>
+          </div>
+
+          <div class="admin-section">
+            <h3>抽獎記錄 (<span id="recordCount">0</span> 筆)</h3>
+            <table class="records-table" id="recordsTable">
+              <thead>
+                <tr>
+                  <th>序號</th>
+                  <th>姓名</th>
+                  <th>座位編號</th>
+                  <th>抽獎時間</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="recordsBody">
+                <!-- 記錄會在這裡動態生成 -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 未抽獎人員標籤 -->
+        <div id="admin-pending" class="admin-tab-content">
+          <div class="pending-users">
+            <div class="pending-count" id="pendingCount">剩餘 0 人未抽獎</div>
+            <div class="pending-grid" id="pendingGrid">
+              <!-- 未抽獎人員會在這裡動態生成 -->
+            </div>
+          </div>
+        </div>
+
+        <!-- 座位圖表標籤 -->
+        <div id="admin-seats" class="admin-tab-content">
+          <!-- 座位圖表 - 後台管理版本（顯示人名） -->
+          <div class="seating-chart" id="adminSeatingChart">
+            <div class="chart-title">📍 座位配置圖 - 人名顯示</div>
+
+            <!-- 第3區 圓桌 -->
+            <div class="zone-section">
+              <div class="zone-title zone1-bg">第3區【12:10分出發】</div>
+              <div class="zone1-grid" id="admin-zone1-seats">
+                <!-- 桌子方塊 -->
+                <div class="table-box table-3-9">3-9</div>
+                <div class="table-box table-3-8">3-8</div>
+                <div class="table-box table-3-10">3-10</div>
+                <div class="table-box table-3-7">3-7</div>
+                <div class="table-box table-3-5">3-5</div>
+                <div class="table-box table-3-3">3-3</div>
+                <div class="table-box table-3-1">3-1</div>
+
+                <!-- 座位圓點 - 後台版本 -->
+                <!-- 3-9桌座位 -->
+                <div class="seat-dot seat-3-9C" id="admin-seat-3-9C">C</div>
+                <div class="seat-dot seat-3-9D" id="admin-seat-3-9D">D</div>
+                <div class="seat-dot seat-3-9B" id="admin-seat-3-9B">B</div>
+                <div class="seat-dot seat-3-9A" id="admin-seat-3-9A">A</div>
+
+                <!-- 3-8桌座位 -->
+                <div class="seat-dot seat-3-8C" id="admin-seat-3-8C">C</div>
+                <div class="seat-dot seat-3-8D" id="admin-seat-3-8D">D</div>
+                <div class="seat-dot seat-3-8B" id="admin-seat-3-8B">B</div>
+                <div class="seat-dot seat-3-8A" id="admin-seat-3-8A">A</div>
+
+                <!-- 3-10桌座位 - 6個座位 -->
+                <div class="seat-dot seat-3-10D" id="admin-seat-3-10D">D</div>
+                <div class="seat-dot seat-3-10E" id="admin-seat-3-10E">E</div>
+                <div class="seat-dot seat-3-10F" id="admin-seat-3-10F">F</div>
+                <div class="seat-dot seat-3-10C" id="admin-seat-3-10C">C</div>
+                <div class="seat-dot seat-3-10B" id="admin-seat-3-10B">B</div>
+                <div class="seat-dot seat-3-10A" id="admin-seat-3-10A">A</div>
+
+                <!-- 3-7桌座位 -->
+                <div class="seat-dot seat-3-7C" id="admin-seat-3-7C">C</div>
+                <div class="seat-dot seat-3-7D" id="admin-seat-3-7D">D</div>
+                <div class="seat-dot seat-3-7B" id="admin-seat-3-7B">B</div>
+                <div class="seat-dot seat-3-7A" id="admin-seat-3-7A">A</div>
+
+                <!-- 3-5桌座位 -->
+                <div class="seat-dot seat-3-5C" id="admin-seat-3-5C">C</div>
+                <div class="seat-dot seat-3-5D" id="admin-seat-3-5D">D</div>
+                <div class="seat-dot seat-3-5B" id="admin-seat-3-5B">B</div>
+                <div class="seat-dot seat-3-5A" id="admin-seat-3-5A">A</div>
+
+                <!-- 3-3桌座位 -->
+                <div class="seat-dot seat-3-3C" id="admin-seat-3-3C">C</div>
+                <div class="seat-dot seat-3-3D" id="admin-seat-3-3D">D</div>
+                <div class="seat-dot seat-3-3B" id="admin-seat-3-3B">B</div>
+                <div class="seat-dot seat-3-3A" id="admin-seat-3-3A">A</div>
+
+                <!-- 3-1桌座位 -->
+                <div class="seat-dot seat-3-1C" id="admin-seat-3-1C">C</div>
+                <div class="seat-dot seat-3-1D" id="admin-seat-3-1D">D</div>
+                <div class="seat-dot seat-3-1B" id="admin-seat-3-1B">B</div>
+                <div class="seat-dot seat-3-1A" id="admin-seat-3-1A">A</div>
+              </div>
+            </div>
+
+            <!-- 第2區 長桌 -->
+            <div class="zone-section">
+              <div class="zone-title zone2-bg">第2區【12:20分出發】</div>
+              <div class="zone2-table" id="admin-zone2-seats">
+                <!-- 第一列：2-1 -->
+                <div class="column-group">
+                  <div class="zone3-dot special" id="admin-seat-2-1A">A</div>
+                  <div class="yellow-box">2-1</div>
+                  <div class="zone3-dot special" id="admin-seat-2-1B">B</div>
+                </div>
+
+                <!-- 第二列：2-2 -->
+                <div class="column-group">
+                  <div class="dot-pair">
+                    <div class="zone2-dot" id="admin-seat-2-2A">A</div>
+                    <div class="zone2-dot" id="admin-seat-2-2B">B</div>
+                  </div>
+                  <div class="yellow-box">2-2</div>
+                  <div class="dot-pair">
+                    <div class="zone2-dot" id="admin-seat-2-2C">C</div>
+                    <div class="zone2-dot" id="admin-seat-2-2D">D</div>
+                  </div>
+                </div>
+
+                <!-- 第三列：2-4 -->
+                <div class="column-group">
+                  <div class="dot-pair">
+                    <div class="zone2-dot" id="admin-seat-2-4A">A</div>
+                    <div class="zone2-dot" id="admin-seat-2-4B">B</div>
+                  </div>
+                  <div class="yellow-box">2-4</div>
+                  <div class="dot-pair">
+                    <div class="zone2-dot" id="admin-seat-2-4C">C</div>
+                    <div class="zone2-dot" id="admin-seat-2-4D">D</div>
+                  </div>
+                </div>
+
+                <!-- 第四列：2-6 -->
+                <div class="column-group">
+                  <div class="dot-pair">
+                    <div class="zone2-dot" id="admin-seat-2-6A">A</div>
+                    <div class="zone2-dot" id="admin-seat-2-6B">B</div>
+                  </div>
+                  <div class="yellow-box">2-6</div>
+                  <div class="dot-pair">
+                    <div class="zone2-dot" id="admin-seat-2-6C">C</div>
+                    <div class="zone2-dot" id="admin-seat-2-6D">D</div>
+                  </div>
+                </div>
+
+                <!-- 第五列：2-8 -->
+                <div class="column-group">
+                  <div class="dot-pair">
+                    <div class="zone2-dot" id="admin-seat-2-8A">A</div>
+                    <div class="zone2-dot" id="admin-seat-2-8B">B</div>
+                  </div>
+                  <div class="yellow-box">2-8</div>
+                  <div class="dot-pair">
+                    <div class="zone2-dot" id="admin-seat-2-8C">C</div>
+                    <div class="zone2-dot" id="admin-seat-2-8D">D</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 第1區 方桌 -->
+            <div class="zone-section">
+              <div class="zone-title zone3-bg">第1區【12:20分出發】</div>
+              <div class="zone3-container" id="admin-zone3-seats">
+                <!-- 第一組：1-1 -->
+                <div class="zone3-group">
+                  <div class="table-layout">
+                    <div class="seat-column">
+                      <div class="zone3-dot normal" id="admin-seat-1-1B">B</div>
+                      <div class="zone3-dot normal" id="admin-seat-1-1A">A</div>
+                    </div>
+                    <div class="zone3-table">1-1</div>
+                    <div class="seat-column">
+                      <div class="zone3-dot normal" id="admin-seat-1-1C">C</div>
+                      <div class="zone3-dot normal" id="admin-seat-1-1D">D</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 第二組：1-2 -->
+                <div class="zone3-group">
+                  <div class="table-layout">
+                    <div class="seat-column">
+                      <div class="zone3-dot normal" id="admin-seat-1-2B">B</div>
+                      <div class="zone3-dot normal" id="admin-seat-1-2A">A</div>
+                    </div>
+                    <div class="zone3-table">1-2</div>
+                    <div class="seat-column">
+                      <div class="zone3-dot normal" id="admin-seat-1-2C">C</div>
+                      <div class="zone3-dot normal" id="admin-seat-1-2D">D</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 第三組：1-3 -->
+                <div class="zone3-group">
+                  <div class="table-layout">
+                    <div class="seat-column">
+                      <div class="zone3-dot special" id="admin-seat-1-3B">B</div>
+                      <div class="zone3-dot special" id="admin-seat-1-3A">A</div>
+                    </div>
+                    <div class="zone3-table">1-3</div>
+                    <div class="seat-column">
+                      <div class="zone3-dot special" id="admin-seat-1-3C">C</div>
+                      <div class="zone3-dot special" id="admin-seat-1-3D">D</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 第四組：1-4 -->
+                <div class="zone3-group">
+                  <div class="table-layout">
+                    <div class="seat-column">
+                      <div class="zone3-dot special" id="admin-seat-1-4B">B</div>
+                      <div class="zone3-dot special" id="admin-seat-1-4A">A</div>
+                    </div>
+                    <div class="zone3-table">1-4</div>
+                    <div class="seat-column">
+                      <div class="zone3-dot special" id="admin-seat-1-4C">C</div>
+                      <div class="zone3-dot special" id="admin-seat-1-4D">D</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 統計資料 -->
+            <div class="stats-bar">
+              <div class="stat-item">
+                <div class="stat-number" id="adminTakenCount">0</div>
+                <div class="stat-label">已選位置</div>
+              </div>
+              <div class="stat-item">
+                <div class="stat-number" id="adminAvailableCount">46</div>
+                <div class="stat-label">剩餘位置</div>
+              </div>
+              <div class="stat-item">
+                <div class="stat-number" id="adminTotalCount">46</div>
+                <div class="stat-label">總位置</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</body>
+
+</html>
